@@ -1,0 +1,417 @@
+#!/bin/bash
+
+dir="${HATCHWAY_SSH:?}"
+conf="${dir}/config"
+home_conf="${HOME}/.ssh/config"
+KEYS=(HostName User Port IdentityFile ProxyJump '#@group' '#@color' RemoteCommand)
+SHELL_AFTER='; exec "$SHELL" -l'
+hosts=()
+own_count=0
+declare -A seen
+declare -A host_line raw_value
+first_rule=''
+
+split_line() {
+    if [[ "$1" =~ ^([[:space:]]*)([A-Za-z]+)([[:space:]]*=[[:space:]]*|[[:space:]]+)(.*)$ ]]; then
+        indent="${BASH_REMATCH[1]}" key="${BASH_REMATCH[2],,}" rest="${BASH_REMATCH[4]}"
+    elif [[ "$1" =~ ^([[:space:]]*)(#@(group|color))[[:space:]]+(.*)$ ]]; then
+        indent="${BASH_REMATCH[1]}" key="${BASH_REMATCH[2]}" rest="${BASH_REMATCH[4]}"
+    else return 1; fi
+}
+clean_value() {
+    local v="$2"
+    v="${v%"${v##*[![:space:]]}"}"
+    case "$1" in
+    remotecommand) v="${v%"${SHELL_AFTER}"}" v="${v//%%/%}" ;;
+    '#@'*) ;;
+    *) case "${v}" in '"'*'"') v="${v#\"}" v="${v%\"}" ;; esac ;;
+    esac
+    printf '%s' "${v}" | tr -d '[:cntrl:]'
+}
+
+scan() {
+    local line indent key rest word path file no=0 cur='' count new
+    [ "$2" -lt 8 ] && [ -f "$1" ] && [ -r "$1" ] || return 0
+    while IFS= read -r line || [ -n "${line}" ]; do
+        no=$((no + 1))
+        split_line "${line%$'\r'}" || continue
+        if [ "$2" -eq 0 ]; then
+            case "${key}" in
+            host | match) cur='' ;;
+            hostname | user | port | identityfile | proxyjump | remotecommand | requesttty | '#@group' | '#@color')
+                [ -n "${cur}" ] && [ -z "${raw_value[${cur}/${key}]}" ] && raw_value[${cur}/${key}]="$(clean_value "${key}" "${rest}")" ;;
+            esac
+            [ "${key}" = match ] && first_rule="${first_rule:-${no}}"
+        fi
+        [ "${key}" = host ] || [ "${key}" = include ] || continue
+        count=0 new=''
+        while [[ "${rest}" =~ ^[[:space:]]*(\"([^\"]*)\"|([^[:space:]\"]+))(.*)$ ]]; do
+            word="${BASH_REMATCH[2]}${BASH_REMATCH[3]}" rest="${BASH_REMATCH[4]}"
+            case "${word}" in '#'*) break ;; '') continue ;; esac
+            if [ "${key}" = include ]; then
+                case "${word}" in
+                '~/'*) path="${HOME}/${word#\~/}" ;;
+                /*) path="${word}" ;;
+                *) path="${HOME}/.ssh/${word}" ;;
+                esac
+                while IFS= read -r file; do scan "${file}" $(($2 + 1)); done < <(compgen -G "${path}")
+                continue
+            fi
+            count=$((count + 1))
+            case "${word}" in *[*?!]*) [ "$2" -eq 0 ] && first_rule="${first_rule:-${no}}" ;; esac
+            case "${word}" in -* | *[*?!]* | *[[:cntrl:]]*) continue ;; esac
+            [ ${#word} -le 200 ] && [ -z "${seen[${word}]}" ] || continue
+            seen[${word}]=1
+            hosts+=("${word}")
+            new="${word}"
+        done
+        if [ "$2" -eq 0 ] && [ "${key}" = host ] && [ "${count}" -eq 1 ] && [ -n "${new}" ]; then
+            cur="${new}"
+            host_line[${cur}]="${no}"
+        fi
+    done < "$1"
+}
+
+scan_all() {
+    scan "${conf}" 0
+    own_count=${#hosts[@]}
+    scan "${home_conf}" 0
+}
+pick_config() {
+    local all="${dir}/.ssh_config" own="${conf}" text='' tmp
+    [ "$1" -le "${own_count}" ] || { all="${dir}/.ssh_config_home"; own=''; }
+    opts=()
+    [ -z "${own}" ] || text="Include \"${own}\""$'\n'
+    [ -e "${home_conf}" ] && [ ! -r "${home_conf}" ] || text+="Include \"${home_conf}\""$'\n'
+    text+="Host *"$'\n'"    UserKnownHostsFile \"${dir}/known_hosts\" \"${HOME}/.ssh/known_hosts\""$'\n'"    HashKnownHosts no"$'\n'"Include /etc/ssh/ssh_config"
+    if [ "$(cat "${all}" 2>/dev/null)" != "${text}" ]; then
+        tmp="$(mktemp "${dir}/.config.XXXXXX" 2>/dev/null)" && printf '%s\n' "${text}" 2>/dev/null > "${tmp}" &&
+            mv -f -- "${tmp}" "${all}" || { rm -f -- "${tmp}"; all="${own}"; }
+    fi
+    [ -n "${all}" ] && [ -r "${all}" ] && opts=(-F "${all}")
+}
+
+resolve() {
+    local k v
+    r_user='' r_host='' r_port='' r_jump=''
+    while read -r k v; do
+        case "${k}" in user) r_user="${v}" ;; hostname) r_host="${v}" ;; port) r_port="${v}" ;; proxyjump) r_jump="${v}" ;; esac
+    done < <(timeout 2 ssh "${opts[@]}" -G -- "$1" 2>/dev/null </dev/null)
+    [ -n "${r_host}" ]
+}
+target() {
+    local r_user r_host r_port r_jump
+    resolve "$1" || return
+    [ "${r_port}" = 22 ] || { case "${r_host}" in *:*) r_host="[${r_host}]" ;; esac; r_host+=":${r_port}"; }
+    printf '%s' "${r_user}@${r_host}" | tr -d '[:cntrl:]'
+}
+
+list() {
+    local h k n=0 kind opts
+    printf 'conf\t%s\n' "${conf}"
+    while IFS= read -r k; do
+        k="${k%.pub}"
+        [ -f "${k}" ] && printf 'key\t~/.ssh/%s\n' "$(printf '%s' "${k##*/}" | tr -d '[:cntrl:]')"
+    done < <(compgen -G "${HOME}/.ssh/*.pub")
+    scan_all
+    for h in "${hosts[@]}"; do
+        n=$((n + 1))
+        pick_config ${n}
+        kind="${host_line[${h}]:+own}"
+        [ ${n} -le "${own_count}" ] || kind=home
+        printf 'host\t%s\t%s\t%s' "${h}" "$([ ${n} -gt 100 ] || target "${h}")" "${kind}"
+        for k in "${KEYS[@]}"; do printf '\t%s' "${raw_value[${h}/${k,,}]}"; done
+        echo
+    done
+    known
+    echo done
+}
+known() {
+    local file="${dir}/known_hosts" n=0 h k print name type opts r_user r_host r_port r_jump
+    local -A named
+    [ -s "${file}" ] || return
+    if grep -q '^|1|' "${file}"; then
+        for h in "${hosts[@]:0:100}"; do
+            n=$((n + 1))
+            pick_config ${n}
+            resolve "${h}" || continue
+            [ "${r_port}" = 22 ] || r_host="[${r_host}]:${r_port}"
+            while read -r k _ print; do [ "${k}" = '#' ] || named[${print}]="${r_host}"; done < <(ssh-keygen -l -F "${r_host}" -f "${file}" 2>/dev/null)
+        done
+    fi
+    while read -r _ print name type; do
+        type="${type#(}" k="${name}"
+        case "${name}" in '|'*) k="${named[${print}]}" ;; esac
+        printf 'known\t%s\t%s\t%s\t%s\n' "${name}" "${type%)}" "${print}" "${k}"
+    done < <(ssh-keygen -l -f "${file}" 2>/dev/null)
+}
+
+error() { printf 'error\t%s\n' "$1"; }
+load() {
+    lines=()
+    [ ! -e "${conf}" ] || mapfile lines < "${conf}" || return 1
+    [ ${#lines[@]} -eq 0 ] || lines[-1]="${lines[-1]%$'\n'}"$'\n'
+    [ -n "$1" ] || return 0
+    first=$((host_line[$1] - 1)) last=$((host_line[$1]))
+    while [ "${last}" -lt ${#lines[@]} ] && ! [[ "${lines[last],,}" =~ ^[[:space:]]*(host|match)[[:space:]=] ]]; do last=$((last + 1)); done
+}
+# 写进 $into，默认是配置。先写到旁边的临时文件，确认写得下再写回去；不用 mv，配置本身是链接时才不会断
+store() {
+    local tmp to="${into:-${conf}}"
+    umask 077
+    tmp="$(mktemp "${dir}/.config.XXXXXX" 2>/dev/null)" && printf '%s' "$@" 2>/dev/null > "${tmp}" &&
+        cat "${tmp}" 2>/dev/null > "${to}" || error "没能写入 ${to}"
+    [ -z "${tmp}" ] || rm -f -- "${tmp}"
+}
+
+save() {
+    local old name host user port ident jump group color cmd values written handled=() block=()
+    local i l indent key rest lines first last pos
+    IFS='|' read -r old name host user port ident jump group color cmd <<<"${HATCHWAY_HOST}"
+    local word='^[^][:space:]"'\''\\#*?!|-][^[:space:]"'\''\\#*?!|]*$'
+    if ! [[ "${name}" =~ ${word} ]] || [ ${#name} -gt 100 ]; then error "名称不能有空格、引号和 * ? ! # |，也不能以 - 开头"
+    elif ! [[ "${host}" =~ ${word} ]]; then error "地址不对"
+    elif [ -n "${user}" ] && ! [[ "${user}" =~ ${word} ]]; then error "用户名不对"
+    elif [ -n "${port}" ] && ! { [[ "${port}" =~ ^[1-9][0-9]{0,4}$ ]] && [ "${port}" -le 65535 ]; }; then error "端口要在 1 到 65535 之间"
+    elif [[ "${ident}" == *[\"\|\\]* ]]; then error "密钥路径里不能有引号、反斜杠和 |"
+    elif [ -n "${jump}" ] && ! [[ "${jump}" =~ ${word} ]]; then error "跳板机不对"
+    elif [ -n "${jump}" ] && { [ "${jump}" = "${name}" ] || [ "${jump}" = "${old}" ]; }; then error "跳板机不能是它自己"
+    elif [ ${#group} -gt 50 ]; then error "分组名称太长"
+    elif ! [[ "${color}" =~ ^(blue|green|orange|red|purple)?$ ]]; then error "颜色不对"
+    else
+        scan "${conf}" 0
+        if [ -n "${old}" ] && [ -z "${host_line[${old}]}" ]; then error "${old} 已经不在配置里了"
+        elif [ "${name}" != "${old}" ] && [ -n "${seen[${name}]}" ]; then error "已经有叫 ${name} 的主机了"
+        elif ! load "${old}"; then error "读不了 ${conf}"
+        else
+            while [[ "${cmd}" == *[\;[:space:]] ]]; do cmd="${cmd%?}"; done
+            values=("${host}" "${user}" "${port}" "${ident}" "${jump}" "${group}" "${color}" "${cmd}")
+            written=("${values[@]}")
+            case "${ident}" in *[[:space:]]*) written[3]="\"${ident}\"" ;; esac
+            [ -z "${cmd}" ] || written[7]="${cmd//%/%%}${SHELL_AFTER}"
+            local KEYS=("${KEYS[@]}" RequestTTY) tty="${raw_value[${old:-/}/requesttty]}"
+            [ -z "${cmd}" ] || tty="${tty:-yes}"
+            [ -n "${cmd}" ] || [ -z "${raw_value[${old:-/}/remotecommand]}" ] || tty=''
+            values+=("${tty}") written+=("${tty}")
+            if [ -z "${old}" ]; then
+                block=("Host ${name}"$'\n')
+                for i in "${!KEYS[@]}"; do [ -z "${values[i]}" ] || block+=("    ${KEYS[i]} ${written[i]}"$'\n'); done
+                # ssh 以先写的为准，所以放在通配规则（连同它上面的注释）前面
+                first=$((${first_rule:-$((${#lines[@]} + 1))} - 1))
+                [ -z "${first_rule}" ] || while [ "${first}" -gt 0 ] && [[ "${lines[first - 1]}" == '#'* ]]; do first=$((first - 1)); done
+                [ "${first}" -eq 0 ] || [[ "${lines[first - 1]}" =~ ^[[:space:]]*$ ]] || block=($'\n' "${block[@]}")
+                [ "${first}" -eq ${#lines[@]} ] || block+=($'\n')
+                store "${lines[@]:0:first}" "${block[@]}" "${lines[@]:first}"
+            else
+                pos=$((first + 1))
+                for ((l = first + 1; l < last; l++)); do
+                    split_line "${lines[l]%$'\n'}" || continue
+                    for i in "${!KEYS[@]}"; do
+                        [ "${key}" = "${KEYS[i],,}" ] && [ -z "${handled[i]}" ] || continue
+                        if [ -z "${values[i]}" ]; then lines[l]=''
+                        elif [ "${values[i]}" != "$(clean_value "${key}" "${rest}")" ]; then lines[l]="${indent}${KEYS[i]} ${written[i]}"$'\n'; fi
+                        handled[i]=1 pos=$((l + 1))
+                        break
+                    done
+                done
+                [ "${name}" = "${old}" ] || lines[first]="Host ${name}"$'\n'
+                for i in "${!KEYS[@]}"; do
+                    [ -z "${values[i]}" ] || [ -n "${handled[i]}" ] || block+=("    ${KEYS[i]} ${written[i]}"$'\n')
+                done
+                [ "${name}" = "${old}" ] || for l in "${!lines[@]}"; do
+                    split_line "${lines[l]%$'\n'}" && [ "${key}" = proxyjump ] && [ "$(clean_value "${key}" "${rest}")" = "${old}" ] &&
+                        lines[l]="${indent}ProxyJump ${name}"$'\n'
+                done
+                store "${lines[@]:0:pos}" "${block[@]}" "${lines[@]:pos}"
+            fi
+        fi
+    fi
+    exec /bin/bash "$0" list
+}
+
+delete() {
+    local name="${HATCHWAY_HOST}" lines first last h blank='^[[:space:]]*$' used=''
+    scan "${conf}" 0
+    for h in "${hosts[@]}"; do [ "${raw_value[${h}/proxyjump]}" = "${name}" ] && used="${h}"; done
+    if [ -z "${host_line[${name}]}" ]; then error "${name} 已经不在配置里了"
+    elif [ -n "${used}" ]; then error "${used} 还在用它做跳板机，先改掉再删"
+    elif ! load "${name}"; then error "读不了 ${conf}"
+    else
+        while [ "${last}" -gt $((first + 1)) ] && [[ "${lines[last - 1]}" == '#'* ]] && [[ "${lines[last - 1]}" != '#@'* ]]; do last=$((last - 1)); done
+        if [ "${first}" -gt 0 ] && ! [[ "${lines[first - 1]}" =~ ${blank} ]]; then
+            while [ "${last}" -gt $((first + 1)) ] && [[ "${lines[last - 1]}" =~ ${blank} ]]; do last=$((last - 1)); done
+        fi
+        store "${lines[@]:0:first}" "${lines[@]:last}"
+    fi
+    exec /bin/bash "$0" list
+}
+
+forget() {
+    local print="${HATCHWAY_HOST%%|*}" name="${HATCHWAY_HOST#*|}" into="${dir}/known_hosts" line keep=() found=''
+    if [ -r "${into}" ]; then
+        while IFS= read -r line || [ -n "${line}" ]; do
+            if [ "${line%% *}" = "${name}" ] && ssh-keygen -l -f - <<<"${line}" 2>/dev/null | grep -qF -- " ${print} "; then found=1
+            else keep+=("${line}"$'\n'); fi
+        done < "${into}"
+    fi
+    if [ -n "${found}" ]; then store "${keep[@]}"; else error "这条记录已经没有了"; fi
+    exec /bin/bash "$0" list
+}
+
+passwords() {
+    local k v next="$1" jumps n=0 r_user r_host r_port r_jump
+    local -A saved
+    ask=''
+    [ -e /proc/self/fd/3 ] || return
+    while IFS=$'\t' read -r k v; do [ -z "${k}" ] || saved[${k}]="${v}"; done <&3
+    exec 3<&-
+    [ ${#saved[@]} -gt 0 ] || return
+    while [ -n "${next}" ] && [ ${n} -lt 8 ]; do
+        n=$((n + 1)) k="${next%%,*}"
+        case "${next}" in *,*) jumps="${next#*,}" ;; *) jumps='' ;; esac
+        if resolve "${k}"; then
+            [ -z "${saved[${k}]}" ] || ask="${r_user}@${r_host}"$'\t'"${saved[${k}]}"$'\n'"${ask}"
+            [ "${r_jump}" = none ] || jumps+="${jumps:+${r_jump:+,}}${r_jump}"
+        fi
+        next="${jumps}"
+    done
+}
+# 让 ssh 的提示都交给下面的 ask。ssh 只能运行一个不带参数的程序，而 /run 不许执行，所以放在用户自己的文件夹里；写不进时由 ssh 自己问
+helper() {
+    local file="${dir}/.askpass"
+    [ -x "${file}" ] || (umask 077; printf '#!/bin/bash\nexec /bin/bash "${HATCHWAY_SELF}" ask "$1"\n' > "${file}" && chmod 700 "${file}") 2>/dev/null
+}
+ask() {
+    local prompt="$1" who pw n=0 tried='' reply
+    if [ "${SSH_ASKPASS_PROMPT}" = none ]; then printf '%s\n' "${prompt}" > /dev/tty; return; fi
+    while IFS=$'\t' read -r who pw; do
+        [ -n "${who}" ] || continue
+        n=$((n + 1))
+        case "${prompt}" in "${who}'s password: " | "(${who}) "[Pp]assword*) ;; *) continue ;; esac
+        if grep -qxF "${n}" "${HATCHWAY_USED}"; then tried=1; continue; fi
+        echo "${n}" >> "${HATCHWAY_USED}"
+        printf '%s\n' "${pw}"
+        return
+    done <<<"${HATCHWAY_ASK}"
+    exec 4<>/dev/tty || exit 1
+    [ -z "${tried}" ] || printf '保存的密码不对，请手动输入\n' >&4
+    printf '%s' "${prompt}" >&4
+    case "${prompt}" in
+    *"can't be established"*)
+        printf '\033]7337;trust;%s\a' "$(printf '%s' "${prompt}" | base64 -w0)" >&4
+        while IFS= read -r reply <&4 || exit 1; do
+            case "${reply}" in [Yy][Ee][Ss] | [Nn][Oo] | SHA256:* | MD5:*) break ;; esac
+            printf '请输入 yes 或 no：' >&4
+        done
+        printf '\033]7337;try\a' >&4
+        ;;
+    *yes/no* | *"'yes'"*) IFS= read -r reply <&4 || exit 1 ;;
+    *) IFS= read -rs reply <&4 || exit 1; echo >&4 ;;
+    esac
+    printf '%s\n' "${reply}"
+}
+
+changed() {
+    stale=''
+    case "$1" in *'IDENTIFICATION HAS CHANGED'*" key in ${dir}/known_hosts:"*) ;; *) return ;; esac
+    [[ "$1" =~ Host\ key\ for\ ([^[:space:]]+)\ has\ changed ]] && stale="${BASH_REMATCH[1]}"
+}
+
+run() {
+    local file errors used code out stale reply
+    file="$(mktemp 2>/dev/null)" && exec 4<>"${file}" && rm -f -- "${file}"
+    file="$(mktemp 2>/dev/null)" && exec 5<>"${file}" && rm -f -- "${file}"
+    errors="/proc/$$/fd/4" used="/proc/$$/fd/5"
+    while :; do
+        : > "${errors}"; : > "${used}"; stale=''
+        printf '\033]7337;try\a'
+        if helper; then
+            HATCHWAY_ASK="${ask}" HATCHWAY_USED="${used}" HATCHWAY_SELF="$0" SSH_ASKPASS="${dir}/.askpass" SSH_ASKPASS_REQUIRE=force \
+                ssh "${opts[@]}" "$@" 2> >(exec tee -- "${errors}" >&2)
+        else
+            ssh "${opts[@]}" "$@" 2> >(exec tee -- "${errors}" >&2)
+        fi
+        code=$?
+        [ ${code} -eq 255 ] || return 0
+        for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 $! 2>/dev/null || break; sleep 0.05; done
+        stty sane 2>/dev/null
+        out="$(tail -c 2000 "${errors}" 2>/dev/null | tr -d '\000\r')"
+        case "${out}" in
+        *'ssh: connect to host'* | *'Could not resolve hostname'* | *'Permission denied ('* | *'Host key verification failed'* | \
+            *'Unable to negotiate'* | *'Too many authentication failures'* | *'kex_exchange_identification'* | *'stdio forwarding failed'* | \
+            *'Connection closed by UNKNOWN'* | *'banner exchange'* | *'Bad configuration'* | *'Bad owner or permissions'*)
+            changed "${out}"
+            printf '\033]7337;fail;%s;%s\a' "$(printf '%s' "${out}" | base64 -w0)" "${stale:+renew}"
+            printf '\n没有连上。按回车重试，按 Ctrl+D 关闭。\n'
+            ;;
+        *)
+            # 先存光标（\0337）：不在全屏程序里时，1049l 会把光标移到上次存的位置，盖掉前面的输出
+            printf '\0337\033[?1049l\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?2004l\033[?25h\033[0m'
+            printf '\n连接已断开。按回车重新连接，按 Ctrl+D 关闭。\n\033]7337;lost\a'
+            ;;
+        esac
+        read -r reply || return 0
+        if [ "${reply}" = renew ] && [ -n "${stale}" ]; then
+            ssh-keygen -R "${stale}" -f "${dir}/known_hosts" >/dev/null 2>&1
+            rm -f -- "${dir}/known_hosts.old"
+        fi
+    done
+}
+
+connect() {
+    local name="${HATCHWAY_HOST}" n known='' opts ask=''
+    unset HATCHWAY_HOST
+    if ! command -v ssh >/dev/null; then echo "系统里没有 ssh 客户端"; return; fi
+    scan_all
+    for n in "${!hosts[@]}"; do [ "${hosts[n]}" = "${name}" ] && known=$((n + 1)); done
+    if [ -z "${known}" ]; then
+        printf '列表里没有主机 %q\n' "${name}"
+        return
+    fi
+    pick_config "${known}"
+    [ "${known}" -gt "${own_count}" ] || passwords "${name}"
+    run -- "${name}"
+}
+to() {
+    local where="${HATCHWAY_HOST}" opts ask=''
+    unset HATCHWAY_HOST
+    if ! command -v ssh >/dev/null; then echo "系统里没有 ssh 客户端"; return; fi
+    if ! [[ "${where}" =~ ^([A-Za-z0-9_.][^[:space:]@:/\"\'\\]*)@(\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9_][A-Za-z0-9_.-]*))(:([1-9][0-9]{0,4}))?$ ]]; then
+        printf '地址不对：%q\n' "${where}"
+        return
+    fi
+    local user="${BASH_REMATCH[1]}" host="${BASH_REMATCH[3]}${BASH_REMATCH[4]}" port="${BASH_REMATCH[6]}"
+    pick_config 0
+    run ${port:+-p "${port}"} -l "${user}" -- "${host}"
+}
+
+sample() {
+    cat <<'EOF'
+# 每台主机写一段，保存后就会出现在“主机”里。去掉行首的 # 即可使用：
+#
+# Host router
+#     HostName 192.168.1.1
+#     User root
+#     Port 22
+EOF
+}
+cleanup() {
+    [ -n "${fresh}" ] && [ -f "${conf}" ] && [ "$(cat "${conf}")" = "$(sample)" ] && rm -f "${conf}"
+}
+edit() {
+    local e
+    umask 077
+    trap cleanup EXIT
+    [ -e "${conf}" ] || { sample > "${conf}" && fresh=1; } || return
+    for e in "${VISUAL}" "${EDITOR}" nano vim vi; do
+        # shellcheck disable=SC2086  # 编辑器可以带参数，例如 EDITOR="vim -n"
+        [ -n "${e}" ] && command -v ${e%% *} >/dev/null && { ${e} "${conf}"; return; }
+    done
+    echo "没有找到编辑器"
+}
+
+case "$1" in
+list | save | delete | forget | connect | to | edit) "$1" ;;
+ask) ask "$2" ;;
+esac
+exit 0

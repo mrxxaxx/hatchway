@@ -1,0 +1,8 @@
+/.claude
+/.CLAUDE.md
+/.cache
+/.mcp.json
+/notes
+/build
+node_modules
+/frontend/dist

@@ -1,0 +1,134 @@
+hatchway（fnOS 应用“终端”）
+
+本应用包含下列第三方软件。各自的版权声明在前，许可证原文在后；
+Apache License 2.0 的原文见同目录的 licenses/Apache-2.0.txt。
+
+======================================================================
+MIT License
+======================================================================
+
+ttyd 1.7.7 - https://github.com/tsl0922/ttyd
+  Copyright (c) 2016-2022 Shuanglei Tao <tsl0922@gmail.com>
+
+编进 ttyd 程序的：
+libwebsockets - https://libwebsockets.org
+  Copyright (C) 2010 - 2020 Andy Green <andy@warmcat.com>
+libuv - https://github.com/libuv/libuv
+  Copyright (c) 2015-present libuv project contributors.
+  Copyright Joyent, Inc. and other Node contributors.
+json-c - https://github.com/json-c/json-c
+  Copyright (c) 2009-2012 Eric Haszlakiewicz
+  Copyright (c) 2004, 2005 Metaparadigm Pte Ltd
+musl - https://musl.libc.org
+  Copyright (c) 2005-2020 Rich Felker, et al.
+
+网页里的：
+Vue - https://github.com/vuejs/core
+  Copyright (c) 2018-present, Yuxi (Evan) You and Vue contributors
+xterm.js 及其插件 - https://github.com/xtermjs/xterm.js
+  Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+  Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+  Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+xterm-wasm-parts - https://github.com/jerch/xterm-wasm-parts
+  Copyright (c) 2023-2026, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+node-sixel - https://github.com/jerch/node-sixel
+  Copyright (c) 2019, Joerg Breitbart
+Preact - https://github.com/preactjs/preact
+  Copyright (c) 2015-present Jason Miller
+decko - https://github.com/developit/decko
+  Copyright (c) 2017 Jason Miller
+trzsz.js - https://github.com/trzsz/trzsz.js
+  Copyright (c) 2022-2026 Lonny Wong <lonnywong@qq.com>
+pako - https://github.com/nodeca/pako （其中 zlib 部分见下面的 zlib License）
+  Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tuputcyn
+FileSaver.js - https://github.com/eligrey/FileSaver.js
+  Copyright (c) 2016 Eli Grey
+whatwg-fetch - https://github.com/JakeChampion/fetch
+  Copyright (c) 2014-2023 GitHub, Inc.
+@trimjs/web-app - https://www.npmjs.com/package/@trimjs/web-app
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+======================================================================
+Apache License 2.0
+======================================================================
+
+Mbed TLS（编进 ttyd 程序）- https://github.com/Mbed-TLS/mbedtls
+  Copyright The Mbed TLS Contributors
+zmodem.js - https://github.com/FGasper/zmodemjs
+  Copyright 2017 Gasper Software Consulting
+js-crc32 - https://github.com/SheetJS/js-crc32
+  Copyright (C) 2014-present SheetJS LLC
+
+======================================================================
+zlib License
+======================================================================
+
+zlib（编进 ttyd 程序）- https://zlib.net
+  (C) 1995-2022 Jean-loup Gailly and Mark Adler
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+======================================================================
+BSD License（libwebsockets 里的两个文件）
+======================================================================
+
+lib/misc/sha-1.c
+  Copyright (C) 1995, 1996, 1997, and 1998 WIDE Project.
+  All rights reserved.
+lib/misc/ieeehalfprecision.c（没有下面的第 3 条）
+  Copyright (c) 2009 by James Tursa, All Rights Reserved
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the project nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE PROJECT AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE PROJECT OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.

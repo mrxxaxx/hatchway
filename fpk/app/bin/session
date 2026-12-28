@@ -1,0 +1,221 @@
+#!/bin/bash
+# 一律以 0 退出：非 0 会被 ttyd 前端当成断线，自动重连。
+
+user="${TTYD_USER}"
+
+# getent 会把纯数字当成 UID 查，所以要核对返回的名字和传入的完全一致。
+entry="$(getent passwd -- "${user}")"
+if [ -z "${user}" ] || [ "${entry%%:*}" != "${user}" ]; then
+    logger -t hatchway -- "拒绝：系统里没有用户 '${user}'"
+    echo "无法打开终端：系统里没有用户 '${user}'"
+    exit 0
+fi
+
+arg="$(IFS=; printf '%s' "$*")"
+dir='' host='' ssh='' shell='' system="${entry##*:}"
+system="${system:-/bin/sh}"
+
+shells() {
+    local s seen=' '
+    case "${system}" in */nologin | */false | */rbash) return ;; esac
+    grep -qxF -- "${system}" /etc/shells || return
+    while read -r s; do
+        case "${s}" in /*) [ -x "${s}" ] || continue ;; *) continue ;; esac
+        case "${seen}" in *" ${s##*/} "*) continue ;; esac
+        seen+="${s##*/} "
+        printf '%s\n' "${s}"
+    done < /etc/shells
+}
+
+# 给网页读的结果输出完，等网页收到最后的 done、关掉连接再结束（随之收到 SIGHUP）。
+# 马上退出的话，ttyd 可能还没发出去就关了连接，结果就丢了
+finish() {
+    read -r -t 3 _
+    exit 0
+}
+
+case "${arg}" in
+*[[:cntrl:]]*) ;;
+/* | '~' | '~/'*) dir="${arg}" ;;
+whoami)
+    printf 'user\t%s\ndone\n' "${user}"
+    finish
+    ;;
+shell-list)
+    printf 'system\t%s\n' "${system}"
+    shells | sed 's/^/shell\t/'
+    echo done
+    finish
+    ;;
+shell:/*'|'*)
+    shell="${arg#shell:}"
+    dir="${shell#*|}" shell="${shell%%|*}"
+    case "${dir}" in /* | '~' | '~/'*) ;; *) dir='' ;; esac
+    if [ "${shell}" = "${system}" ]; then shell=''
+    elif ! shells | grep -qxF -- "${shell}"; then
+        printf '设置里选的 %s 现在用不了，已改用系统的 %s\n' "${shell}" "${system}"
+        shell=''
+    fi
+    ;;
+ssh-list) ssh=list ;;
+ssh-save:*) ssh=save host="${arg#ssh-save:}" ;;
+ssh-delete:?*) ssh=delete host="${arg#ssh-delete:}" ;;
+ssh-forget:?*) ssh=forget host="${arg#ssh-forget:}" ;;
+ssh-edit) ssh=edit ;;
+ssh:?*) ssh=connect host="${arg#ssh:}" ;;
+ssh-to:?*) ssh=to host="${arg#ssh-to:}" ;;
+esac
+
+IFS=: read -r _ _ uid gid _ home _ <<<"${entry}"
+case "${dir}" in '~'*) dir="${home}${dir:1}" ;; esac
+own="${HATCHWAY_DATA}/${uid}"
+as_user() { su -s /bin/bash -c "$1" -- "${user}" </dev/null; }
+vault="${HATCHWAY_DATA}/.secret"
+# 数据按用户编号存，删掉用户后编号可能分给新用户，所以记下每个编号是谁的（.owner 只有 root 能进）。
+# 用户名对不上，就把前一个人的主机和密码收到 .owner/编号.用户名 里，不给新用户也不删；原来的人回来时还给他
+claim() (
+    umask 077
+    owner="${HATCHWAY_DATA}/.owner" last=''
+    mkdir -p -- "${owner}" || exit 1
+    exec 9> "${owner}/lock" && flock -w 5 9 || exit 1
+    [ ! -f "${owner}/${uid}" ] || read -r last < "${owner}/${uid}"
+    shopt -s nullglob
+    if [ "${last}" != "${user}" ]; then
+        if [ -n "${last}" ]; then
+            kept="${owner}/${uid}.${last}"
+            mkdir -p -- "${kept}" || exit 1
+            [ ! -d "${own}" ] || mv -T -- "${own}" "${kept}/hosts" || exit 1
+            for file in "${vault}/${uid}".*; do mv -- "${file}" "${kept}/" || exit 1; done
+            logger -t hatchway -- "用户编号 ${uid} 原来是 ${last}，现在是 ${user}，已收起 ${last} 的 SSH 主机和密码"
+        fi
+        printf '%s\n' "${user}" > "${owner}/${uid}.new" && mv -T -- "${owner}/${uid}.new" "${owner}/${uid}" || exit 1
+    fi
+    kept="${owner}/${uid}.${user}"
+    [ -d "${kept}" ] || exit 0
+    [ ! -d "${kept}/hosts" ] || mv -T -- "${kept}/hosts" "${own}" || exit 1
+    for file in "${kept}/${uid}".*; do mv -- "${file}" "${vault}/" || exit 1; done
+    rmdir -- "${kept}"
+)
+if [ -n "${ssh}" ]; then
+    if ! claim; then
+        logger -t hatchway -- "没能核对用户编号 ${uid} 的数据是不是 ${user} 的"
+        case "${ssh}" in
+        list | save | delete | forget) printf 'error\t没能核对这些主机是不是你的，请重试\n'; finish ;;
+        *) echo "没能核对 SSH 主机是不是你的，请重试"; exit 0 ;;
+        esac
+    fi
+    case "${ssh}" in edit | save | connect | to) [ -d "${own}" ] || { mkdir -m 700 -- "${own}" && chown -- "${uid}:${gid}" "${own}"; } ;; esac
+    # 重装、升级时 fnOS 会把应用数据目录里的东西全改成 root 的，这里还给用户
+    [ ! -d "${own}" ] || [ "$(stat -c %u -- "${own}")" = "${uid}" ] || chown -hR -- "${uid}:${gid}" "${own}"
+    export HATCHWAY_SSH="${own}"
+fi
+
+slot() { printf '%s/%s.%s' "${vault}" "${uid}" "$(printf '%s' "$1" | sha256sum | cut -c1-64)"; }
+crypt() { openssl enc -aes-256-cbc -pbkdf2 -iter 1 -md sha256 -a -A -pass "file:${vault}/key" "$@" 2>/dev/null; }
+save_password() (
+    umask 077
+    mkdir -p -- "${vault}" || exit 1
+    [ -s "${vault}/key" ] || { openssl rand -hex 32 > "${vault}/key.$$" && mv -- "${vault}/key.$$" "${vault}/key"; } || exit 1
+    file="$(slot "$1")"
+    secret="$(printf '%s' "$2" | crypt)" && [ -n "${secret}" ] && printf '%s\n%s\n' "$1" "${secret}" > "${file}.new" && mv -- "${file}.new" "${file}"
+)
+each_password() {
+    local file name secret
+    for file in "${vault}/${uid}".*; do
+        [ -f "${file}" ] && { read -r name; read -r secret; } < "${file}" && "$1" "${name}" "${secret}"
+    done
+}
+show_name() { printf 'saved\t%s\n' "$1"; }
+show_password() { printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | crypt -d)"; }
+
+case "${ssh}" in
+list | forget)
+    each_password show_name
+    HATCHWAY_HOST="${host}" as_user "/bin/bash /run/hatchway/ssh ${ssh}"
+    finish
+    ;;
+save | delete)
+    if [ "${ssh}" = save ]; then
+        what="${host%%|*}" host="${host#*|}"
+        old="${host%%|*}" name="${host#*|}" name="${name%%|*}" password=''
+        if [ "${what}" = + ]; then
+            stty -echo
+            printf 'password\n'
+            read -r -t 10 password && password="$(printf '%s' "${password}" | base64 -d 2>/dev/null | tr -d '\000')"
+            case "${password}" in '' | *[[:cntrl:]]*)
+                printf 'error\t密码没有收到，或者含有不能用的字符\n'
+                each_password show_name
+                as_user "/bin/bash /run/hatchway/ssh list"
+                finish
+                ;;
+            esac
+        fi
+    fi
+    out="$(HATCHWAY_HOST="${host}" as_user "/bin/bash /run/hatchway/ssh ${ssh}")"
+    if ! grep -q '^error' <<<"${out}" && grep -qx 'done' <<<"${out}"; then
+        if [ "${ssh}" = delete ]; then rm -f -- "$(slot "${host}")"
+        else
+            if [ "${what}" = + ]; then
+                save_password "${name}" "${password}" || printf 'error\t主机存好了，但密码没能保存\n'
+            elif [ "${what}" = = ] && [ -n "${old}" ] && [ "${old}" != "${name}" ] && [ -f "$(slot "${old}")" ]; then
+                save_password "${name}" "$(sed -n 2p "$(slot "${old}")" | crypt -d)"
+            elif [ "${what}" != = ] || [ -z "${old}" ]; then rm -f -- "$(slot "${name}")"; fi
+            [ -z "${old}" ] || [ "${old}" = "${name}" ] || rm -f -- "$(slot "${old}")"
+        fi
+    fi
+    each_password show_name
+    printf '%s\n' "${out}"
+    finish
+    ;;
+esac
+
+trap : HUP TERM
+
+# 先放开终端，稍等再退出。两件事同时发生时，ttyd 1.7.7 可能还没拿到退出码（初值 -1）就以为是异常，
+# 网页便当成断线自动重连，不关标签
+leave() {
+    exec <&- >&- 2>&-
+    sleep 0.05
+    exit 0
+}
+
+if [ -n "${ssh}" ]; then
+    tty="$(tty)" && chown -- "${user}" "${tty}"
+    logger -t hatchway -- "打开：${user} pid=$$ ssh ${ssh} ${host}"
+    # 主机名走环境变量，不拼进命令。--session-command 不另开会话，Ctrl+C 才能用
+    login=()
+    [ -d "${home}" ] && login=(-l -w HATCHWAY_HOST,HATCHWAY_SSH)
+    env -i "TERM=${TERM}" "HATCHWAY_HOST=${host}" "HATCHWAY_SSH=${HATCHWAY_SSH}" "$(command -v su)" "${login[@]}" \
+        --session-command "/bin/bash /run/hatchway/ssh ${ssh}" -- "${user}" 3< <([ "${ssh}" != connect ] || each_password show_password)
+    logger -t hatchway -- "关闭：${user} pid=$$"
+    leave
+fi
+
+vars=("TERM=${TERM}")
+[ -n "${dir}" ] && vars+=("HATCHWAY_DIR=${dir}")
+case "${shell:-${system}}" in
+*/bash)
+    # shellcheck disable=SC2016  # 由用户的 bash 展开
+    vars+=(
+        'PROMPT_COMMAND=[ -z "$HATCHWAY_DIR" ] || { cd -- "$HATCHWAY_DIR"; unset HATCHWAY_DIR; }; [ -z "$(jobs -p)" ] && [ "${SHLVL:-1}" -le 1 ]; printf "\033]7338;%s\a" $?; printf "\033]7;file://%s%s\a\033]0;%s@%s: %s\a" "${HOSTNAME%%.*}" "${PWD//%/%25}" "$USER" "${HOSTNAME%%.*}" "${PWD/#$HOME/\~}"'
+        'PS0=$(c=$(HISTTIMEFORMAT= history 1); c=${c#*[0-9]  }; printf "\033]0;%s\a" "${c//[[:cntrl:]]/ }")'
+    )
+    ;;
+*/zsh) [ -r /run/hatchway/.zshenv ] && vars+=("ZDOTDIR=/run/hatchway") ;;
+esac
+
+logger -t hatchway -- "打开：${user} pid=$$ ${shell}"
+if [ -n "${shell}" ]; then
+    tty="$(tty)" && chown -- "${user}" "${tty}"
+    # su 会挡住 SIGHUP，网页关了 shell 也不知道，所以放到后台，由这里转给 shell。
+    # 后台命令默认不理 Ctrl+C、标准输入也被换掉，都要改回来
+    env -i --default-signal=INT,QUIT "${vars[@]}" "$(command -v su)" -l \
+        -w HATCHWAY_DIR,PROMPT_COMMAND,PS0,ZDOTDIR -s "${shell}" -- "${user}" <&0 &
+    su=$!
+    trap 'pkill -HUP -P "${su}" || kill -TERM "${su}"' HUP TERM
+    while kill -0 "${su}" 2>/dev/null; do wait "${su}"; done
+else
+    env -i "${vars[@]}" "$(command -v login)" -p -f "${user}"
+fi
+logger -t hatchway -- "关闭：${user} pid=$$"
+leave

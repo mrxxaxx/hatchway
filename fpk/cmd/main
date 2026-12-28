@@ -1,0 +1,88 @@
+#!/bin/bash
+# ttyd 以 root 常驻，只为按登录的人切换用户（见 app/bin/session）。
+# 它相信 X-Trim-Username，所以 app.sock 只能让 root（fnOS 网关）连接。
+
+TTYD="${TRIM_APPDEST}/bin/ttyd"
+SESSION="${TRIM_APPDEST}/bin/session"
+INDEX="${TRIM_APPDEST}/bin/index.html"
+ZSHENV="${TRIM_APPDEST}/bin/zshenv"
+SSHHOSTS="${TRIM_APPDEST}/bin/sshhosts"
+SOCKET="${TRIM_APPDEST}/app.sock"
+
+fail() {
+    echo "$1" >> "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+pids() {
+    pgrep -u 0 -f "^${TTYD} -i ${SOCKET} "
+}
+
+status() {
+    [ -n "$(pids)" ]
+}
+
+start_process() {
+    status && return 0
+    [ "$(id -u)" = "0" ] || fail "cmd/main 需要以 root 执行（检查 config/privilege）"
+    [ -x "${TTYD}" ] && [ -x "${SESSION}" ] || fail "程序文件不完整：${TRIM_APPDEST}/bin"
+    command -v login >/dev/null 2>&1 || fail "系统缺少 login"
+
+    # fnOS 安装时用 ACL 给应用用户开了程序目录的写权限；这里的程序以 root 运行，只许 root 改。
+    # 去掉组写位会同时收紧 ACL 的 mask，应用用户的写权限随之失效。
+    chmod go-w "${TRIM_APPDEST}" "${TRIM_APPDEST}/bin" "${TTYD}" "${SESSION}" "${INDEX}" "${ZSHENV}" "${SSHHOSTS}" || fail "无法收紧程序目录的权限"
+    install -d -m 755 /run/hatchway && install -m 644 "${ZSHENV}" /run/hatchway/.zshenv &&
+        install -m 644 "${SSHHOSTS}" /run/hatchway/ssh
+
+    [ -d "${TRIM_PKGHOME}" ] && chmod 711 "${TRIM_PKGHOME}" || fail "应用数据目录不可用：${TRIM_PKGHOME}"
+    export HATCHWAY_DATA="${TRIM_PKGHOME}"
+
+    rm -f "${SOCKET}"
+    # 防跨站：浏览器允许别的网站向这里发起 WebSocket，还会带上 fnOS 的 Cookie。
+    # -c 让 ttyd 要求连接先交出口令，口令只能从 /app/hatchway/token 读，别的网站受同源策略限制读不到。
+    # 不用 ttyd 的 -O：网关转发时去掉了 Host 里的端口，会误拒正常访问。口令每次启动随机生成。
+    local secret
+    secret="hatchway:$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+    [ ${#secret} -eq 57 ] || fail "无法生成随机口令"
+    (
+        umask 077
+        cd / && exec "${TTYD}" -i "${SOCKET}" -b /app/hatchway -H X-Trim-Username -c "${secret}" -I "${INDEX}" \
+            -W -a -m 32 -d 3 "${SESSION}"
+    ) </dev/null > >(exec logger -t hatchway >/dev/null 2>&1) 2>&1 &
+
+    local count=0
+    while [ $count -lt 50 ]; do
+        sleep 0.2
+        if [ -S "${SOCKET}" ] && status; then
+            # ttyd 固定把 socket 设成 0660，不受 umask 影响，这里收紧并核对。
+            chown root:root "${SOCKET}" && chmod 600 "${SOCKET}"
+            [ "$(stat -c '%u:%g:%a' "${SOCKET}")" = "0:0:600" ] && return 0
+            stop_process
+            fail "无法收紧 ${SOCKET} 的权限，已停止"
+        fi
+        count=$((count + 1))
+    done
+    stop_process
+    fail "ttyd 启动失败，详见 journalctl -t hatchway"
+}
+
+stop_process() {
+    local p count=0
+    p=$(pids)
+    [ -n "${p}" ] || return 0
+    kill -TERM ${p} 2>/dev/null
+    while status && [ $count -lt 25 ]; do
+        sleep 0.2
+        count=$((count + 1))
+    done
+    p=$(pids)
+    [ -n "${p}" ] && kill -KILL ${p} 2>/dev/null
+    return 0
+}
+
+case $1 in
+start) start_process ;;
+stop) stop_process ;;
+status) status || exit 3 ;;
+*) exit 1 ;;
+esac

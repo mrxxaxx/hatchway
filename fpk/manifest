@@ -1,0 +1,17 @@
+appname               = hatchway
+version               = 0.0.0
+display_name          = 终端（Terminal）
+desc                  = 在 fnOS 桌面里打开终端，用 fnOS 的登录身份直接进入自己的 shell。<br/> · 本机终端：登录 fnOS 的是谁，打开的就是谁的 shell，不用再输密码；权限和 sudo 完全由 Linux 决定；<br/> · SSH 主机：保存常用的服务器，点一下就连；支持分组、密钥、跳板机，密码加密保存，第一次连接先核对指纹；<br/> · 标签、分屏、查找，9 套配色，默认跟随 fnOS 的亮暗，快捷键可以自己改；<br/> · 支持电脑、平板和手机；<br/> · 基于 ttyd 的原生应用，不开端口，不需要开启 SSH，无需 Docker。
+platform              = x86
+source                = thirdparty
+maintainer            = 徐徐啊
+maintainer_url        = https://github.com/mrxxaxx/hatchway
+distributor           = 徐徐啊
+distributor_url       = https://github.com/mrxxaxx/hatchway
+helpurl               = https://github.com/mrxxaxx/hatchway
+os_min_version        = 1.2.0401
+ctl_stop              = true
+checkport             = false
+desktop_uidir         = ui
+desktop_applaunchname = hatchway.main
+micro_app             = true

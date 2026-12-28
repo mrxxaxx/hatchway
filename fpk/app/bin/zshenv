@@ -1,0 +1,16 @@
+unset ZDOTDIR
+[[ -r ~/.zshenv ]] && source ~/.zshenv
+
+if [[ -o interactive ]]; then
+    _hatchway_dir() {
+        if [[ -n $HATCHWAY_DIR ]]; then
+            builtin cd -q -- "$HATCHWAY_DIR"
+            unset HATCHWAY_DIR
+        fi
+        print -rn -- $'\e]7338;'"${#jobstates}"$'\a'
+        print -rn -- $'\e]7;file://'"${(%):-%m}${PWD//\%/%25}"$'\a\e]0;'"${(%):-%n@%m: %~}"$'\a'
+    }
+    _hatchway_cmd() { print -rn -- $'\e]0;'"${${1[1,200]}//[[:cntrl:]]/ }"$'\a' }
+    precmd_functions+=(_hatchway_dir)
+    preexec_functions+=(_hatchway_cmd)
+fi

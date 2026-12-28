@@ -1,0 +1,22 @@
+[
+  {
+    "stepTitle": "应用数据",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "应用数据（各用户在应用里添加的 SSH 主机和保存的密码）",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留：重新安装后继续使用", "value": "keep" },
+          { "label": "删除：所有用户的都删除，不能恢复", "value": "delete" }
+        ],
+        "rules": [{ "required": true, "message": "请选择如何处理应用数据" }]
+      },
+      {
+        "type": "tips",
+        "helpText": "选“删除”也只删除应用数据，不会动任何用户家目录（~/）里的东西，包括 ~/.ssh/config。"
+      }
+    ]
+  }
+]
